@@ -1,0 +1,6 @@
+# Direct runtime dependencies. requirements.txt is generated from this file.
+fastmcp==4.2.11
+gspread==6.2.1
+google-auth==2.63.7
+python-dotenv==1.2.4
+uvicorn==0.58.0

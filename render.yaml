@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: mcp-mini-crm
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python server.py
+    healthCheckPath: /health
+    envVars:
+      # PORT is provided by Render; the Python version comes from .python-version.
+      - key: HOST
+        value: 0.0.0.0
+      - key: MCP_AUTH_TOKEN
+        sync: false
+      - key: GOOGLE_SERVICE_ACCOUNT_B64
+        sync: false
+      - key: GOOGLE_SHEET_ID
+        sync: false

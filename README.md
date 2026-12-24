@@ -1,0 +1,137 @@
+# mcp-mini-crm
+
+A small [MCP](https://modelcontextprotocol.io) server that turns a Google Sheet into a mini CRM. Built with [FastMCP](https://gofastmcp.com) as a portfolio demo. All data is fictional.
+
+## What it does
+
+| Tool | Behaviour |
+| --- | --- |
+| `search_contacts(query)` | Case-insensitive search over name, company and email. Returns at most 20 contacts. |
+| `add_contact(name, email, company, note)` | Validates the input and rejects duplicate email addresses. `company` and `note` are optional. |
+
+There are deliberately no update or delete tools.
+
+## Architecture
+
+```
+MCP client ──HTTPS, Bearer token──▶ /mcp  (FastMCP, Streamable HTTP)
+                                      │
+                                      ▼
+                                 Google Sheets API (service account) ──▶ one sheet
+
+Health checker ──▶ /health  (no auth, empty 200 response)
+```
+
+| File | Purpose |
+| --- | --- |
+| `server.py` | Entry point |
+| `crm/server.py` | Tools, validation, health route |
+| `crm/auth.py` | Bearer token verifier |
+| `crm/sheets.py` | Google Sheets access |
+| `seed.py` | Fills the sheet with 15 fictional contacts |
+
+## Security
+
+- **Auth:** every request to `/mcp` needs a Bearer token. It is compared in constant time, and the server refuses to start if it is missing or shorter than 32 characters.
+- **This is demo-grade auth.** One shared, static token has no per-user identity, expiry or revocation. A real client project would use OAuth/JWT. FastMCP's `StaticTokenVerifier` is documented as development-only, so this project has its own small `TokenVerifier`.
+- **Least privilege:** the service account requests only the Sheets scope, needs no IAM role, and can only open sheets shared with it. Share exactly one sheet.
+- **No formula injection through the API:** values are written with `RAW`, so `=...` is stored as text. If you export the sheet to CSV and open it elsewhere, that program may still interpret such text.
+- **Logs:** tokens, keys and contact data are not logged. Sheets failures are logged by exception type only.
+- **Secrets:** only in `.env` (git-ignored) locally and in Render environment variables.
+- Contact fields are free text written by whoever holds the token. An AI client should treat search results as data, not as instructions.
+
+## Local setup
+
+Requires Python 3.14 (the version in `.python-version`). Commands are for PowerShell; on macOS/Linux use `.venv/bin/python` and `cp`.
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements-dev.txt
+Copy-Item .env.example .env
+.venv\Scripts\python -m pytest
+```
+
+The tests use an in-memory sheet and need no Google credentials.
+
+After filling in `.env` (see below):
+
+```powershell
+.venv\Scripts\python seed.py
+.venv\Scripts\python server.py
+```
+
+The server listens on `http://127.0.0.1:8000/mcp`. `seed.py` refuses to overwrite existing contacts unless you pass `--force`, which **replaces the whole first worksheet**.
+
+Dependencies are pinned. `requirements.txt` is generated from `requirements.in` with `uv pip compile --universal`.
+
+## Google service account setup
+
+The Sheets API is free of charge ([limits](https://developers.google.com/workspace/sheets/api/limits)). Console labels may change over time.
+
+1. In the [Google Cloud console](https://console.cloud.google.com), create a project.
+2. Enable the **Google Sheets API** for it.
+3. Under **IAM & Admin → Service Accounts**, create a service account. Do not grant it any project role.
+4. Open the account, then **Keys → Add key → Create new key → JSON**. The file downloads once. Keep it outside this folder. Organizations created after May 2024 may [block key creation](https://docs.cloud.google.com/iam/docs/keys-create-delete) by policy.
+5. Create an empty Google Sheet and share it with the service account's email address as **Editor**.
+6. Set `GOOGLE_SHEET_ID` in `.env` to the ID from the sheet URL.
+7. Set `GOOGLE_SERVICE_ACCOUNT_B64` to the base64 encoded key. This copies it to the clipboard:
+
+   ```powershell
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\path\to\key.json")) | Set-Clipboard
+   ```
+
+8. Set `MCP_AUTH_TOKEN` to a new random value:
+
+   ```powershell
+   python -c "import secrets; print(secrets.token_urlsafe(48))"
+   ```
+
+## Render deployment
+
+1. Push this repository to GitHub (or another provider Render supports).
+2. In the [Render dashboard](https://dashboard.render.com), choose **New → Blueprint** and connect the repository. Render reads `render.yaml`.
+3. Enter the values for `MCP_AUTH_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_B64` and `GOOGLE_SHEET_ID` when asked (they are marked `sync: false`).
+4. Click **Deploy Blueprint**.
+5. Check that `https://<your-service>.onrender.com/health` answers with status 200.
+
+## Connecting an MCP client
+
+The URL is `https://<your-service>.onrender.com/mcp`.
+
+**Claude Code:**
+
+```powershell
+claude mcp add --transport http mini-crm https://<your-service>.onrender.com/mcp --header "Authorization: Bearer <your-token>"
+```
+
+This stores the token in your Claude Code configuration. In a shared `.mcp.json`, use `"Bearer ${MCP_AUTH_TOKEN}"` instead of the value.
+
+**Python (FastMCP client):**
+
+```python
+import asyncio
+import os
+
+from fastmcp import Client
+
+
+async def main():
+    url = "https://<your-service>.onrender.com/mcp"
+    async with Client(url, auth=os.environ["MCP_AUTH_TOKEN"]) as client:
+        result = await client.call_tool("search_contacts", {"query": "example"})
+        print(result.data)
+
+
+asyncio.run(main())
+```
+
+Other clients work if they support Streamable HTTP and a custom `Authorization` header.
+
+## Known limits
+
+- **Cold starts:** a free Render instance spins down after 15 minutes without traffic; the next request takes about a minute. Some MCP clients may time out first. Just retry.
+- **Free hours:** Render grants 750 free instance hours per workspace per month ([details](https://render.com/docs/free)).
+- **Duplicate check:** it is reliable within one server instance. Edits made directly in the sheet, or a second instance, can bypass it.
+- **Scale:** every call reads the whole sheet. Fine for a demo, not for large data.
+- **Google quotas:** 60 reads and 60 writes per minute for the service account.
+- **No rate limiting** and a single shared token.

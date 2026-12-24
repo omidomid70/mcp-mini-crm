@@ -1,0 +1,22 @@
+# Secrets
+.env
+.env.*
+!.env.example
+*.json
+*.pem
+*.key
+
+# Logs
+*.log
+logs/
+
+# Virtualenvs and caches
+.venv/
+venv/
+env/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local tooling
+.claude/
