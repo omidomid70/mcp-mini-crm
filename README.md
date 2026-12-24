@@ -11,6 +11,8 @@ A small [MCP](https://modelcontextprotocol.io) server that turns a Google Sheet 
 
 There are deliberately no update or delete tools.
 
+Optionally, each successful `add_contact` sends a Telegram message with the contact's name and company (never email or note).
+
 ## Architecture
 
 ```
@@ -18,6 +20,8 @@ MCP client ──HTTPS, Bearer token──▶ /mcp  (FastMCP, Streamable HTTP)
                                       │
                                       ▼
                                  Google Sheets API (service account) ──▶ one sheet
+                                      │
+                                      └──▶ Telegram Bot API (optional)
 
 Health checker ──▶ /health  (no auth, empty 200 response)
 ```
@@ -28,6 +32,8 @@ Health checker ──▶ /health  (no auth, empty 200 response)
 | `crm/server.py` | Tools, validation, health route |
 | `crm/auth.py` | Bearer token verifier |
 | `crm/sheets.py` | Google Sheets access |
+| `crm/telegram.py` | Optional Telegram notifications |
+| `get_chat_id.py` | Writes your Telegram chat ID to `.env` |
 | `seed.py` | Fills the sheet with 15 fictional contacts |
 
 ## Security
@@ -86,11 +92,28 @@ The Sheets API is free of charge ([limits](https://developers.google.com/workspa
    python -c "import secrets; print(secrets.token_urlsafe(48))"
    ```
 
+## Telegram notifications (optional)
+
+Without `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` the server runs as before.
+
+1. Create a bot with [@BotFather](https://t.me/BotFather) and set `TELEGRAM_BOT_TOKEN` in `.env`.
+2. Send `/start` to the bot, then within 24 hours run:
+
+   ```powershell
+   .venv\Scripts\python get_chat_id.py
+   ```
+
+   It uses [`getUpdates`](https://core.telegram.org/bots/api#getupdates), which does not work while the bot has a webhook. The script reports that and changes nothing.
+
+A Telegram error or timeout never fails `add_contact`; only the error type is logged. The request can delay the reply by a few seconds. The Bot API URL contains the token, so the request uses the standard library's `urllib`, which does not log URLs.
+
+The message sends the contact's name and company to Telegram. Use fictional data only.
+
 ## Render deployment
 
 1. Push this repository to GitHub (or another provider Render supports).
 2. In the [Render dashboard](https://dashboard.render.com), choose **New → Blueprint** and connect the repository. Render reads `render.yaml`.
-3. Enter the values for `MCP_AUTH_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_B64` and `GOOGLE_SHEET_ID` when asked (they are marked `sync: false`).
+3. Enter the values for `MCP_AUTH_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_B64` and `GOOGLE_SHEET_ID` when asked (they are marked `sync: false`). For notifications, also set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. On an existing Blueprint, add them under the service's **Environment** tab, since Render only asks for `sync: false` values when the Blueprint is first created.
 4. Click **Deploy Blueprint**.
 5. Check that `https://<your-service>.onrender.com/health` answers with status 200.
 

@@ -16,3 +16,8 @@ services:
         sync: false
       - key: GOOGLE_SHEET_ID
         sync: false
+      # Optional: notifications stay off unless both are set.
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false

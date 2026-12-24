@@ -1,8 +1,11 @@
 """All tests run against an in-memory sheet; no Google credentials needed."""
 
 import base64
+import io
+import json
 import logging
 from unittest.mock import MagicMock
+from urllib.error import HTTPError, URLError
 
 import httpx2
 import pytest
@@ -12,6 +15,8 @@ from fastmcp.utilities.tests import asgi_client, run_asgi_lifespan
 
 from crm.server import create_app, create_server
 from crm.sheets import ContactSheet, load_service_account_info
+from crm.telegram import TIMEOUT_SECONDS, TelegramNotifier
+from get_chat_id import find_chat_ids
 from seed import SEED_CONTACTS
 
 TOKEN = "test-token-" + "x" * 40
@@ -194,3 +199,78 @@ async def test_health_needs_no_token_and_returns_no_data(sheet):
         response = await http.get("/health")
     assert response.status_code == 200
     assert response.content == b""
+
+
+BOT_TOKEN = "123456:fake-bot-token"
+
+
+@pytest.fixture
+def urlopen(monkeypatch):
+    """No test talks to the real Telegram."""
+    mock = MagicMock(return_value=io.BytesIO(b'{"ok": true, "result": {}}'))
+    monkeypatch.setattr("urllib.request.urlopen", mock)
+    return mock
+
+
+async def add_with_notifier(sheet, **arguments):
+    server = create_server(sheet, TOKEN, TelegramNotifier(BOT_TOKEN, "42"))
+    async with Client(server) as client:
+        return (await client.call_tool("add_contact", arguments)).data
+
+
+async def test_add_contact_sends_name_and_company_only(sheet, urlopen):
+    await add_with_notifier(sheet, **NEW_CONTACT, note="private note")
+    request = urlopen.call_args.args[0]
+    assert request.full_url.endswith("/sendMessage")
+    assert json.loads(request.data) == {
+        "chat_id": "42",
+        "text": "New contact: Zed New\nCompany: Acme Fiction",
+        "link_preview_options": {"is_disabled": True},
+    }
+    assert urlopen.call_args.kwargs["timeout"] == TIMEOUT_SECONDS
+
+
+async def test_rejected_contact_sends_nothing(sheet, urlopen):
+    with pytest.raises(ToolError):
+        await add_with_notifier(sheet, name="Other", email="ada.fictum@example.com")
+    urlopen.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        TimeoutError(f"/bot{BOT_TOKEN}/"),
+        URLError(f"/bot{BOT_TOKEN}/"),
+        HTTPError(f"https://x/bot{BOT_TOKEN}/", 401, "Unauthorized", None, None),
+        ValueError(f"/bot{BOT_TOKEN}/"),
+    ],
+)
+async def test_telegram_failure_keeps_add_contact_working(sheet, urlopen, caplog, failure):
+    urlopen.side_effect = failure
+    caplog.set_level(logging.DEBUG)
+    assert await add_with_notifier(sheet, **NEW_CONTACT) == "Contact added."
+    assert sheet.contacts[-1]["email"] == NEW_CONTACT["email"]
+    assert "Telegram notification failed" in caplog.text
+    for text in (BOT_TOKEN, "Zed New", "zed.new@example.com"):
+        assert text not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "token, chat_id, enabled",
+    [("t", "1", True), ("t", "", False), ("", "1", False), (None, None, False)],
+)
+def test_notifier_needs_both_variables(monkeypatch, token, chat_id, enabled):
+    for name, value in (("TELEGRAM_BOT_TOKEN", token), ("TELEGRAM_CHAT_ID", chat_id)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    assert (TelegramNotifier.from_env() is not None) is enabled
+
+
+def test_find_chat_ids_takes_only_private_start_messages():
+    def update(chat_id, text, kind="private"):
+        return {"message": {"text": text, "chat": {"id": chat_id, "type": kind}}}
+
+    updates = [update(1, "/start"), update(2, "hello"), update(3, "/start", "group"), {}]
+    assert find_chat_ids(updates) == {1}

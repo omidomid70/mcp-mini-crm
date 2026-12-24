@@ -13,6 +13,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from crm.auth import SharedTokenVerifier
+from crm.telegram import TelegramNotifier
 
 MAX_RESULTS = 20
 SEARCH_FIELDS = ("name", "company", "email")
@@ -56,7 +57,9 @@ def _sheet_errors() -> Iterator[None]:
         raise ToolError("The contact sheet is currently unavailable.") from None
 
 
-def create_server(sheet: Contacts, token: str | None) -> FastMCP:
+def create_server(
+    sheet: Contacts, token: str | None, notifier: TelegramNotifier | None = None
+) -> FastMCP:
     mcp = FastMCP("mini-crm", auth=SharedTokenVerifier(token), mask_error_details=True)
     # One request at a time talks to the sheet. This also makes the duplicate
     # check and the append in add_contact atomic within this single instance.
@@ -83,6 +86,9 @@ def create_server(sheet: Contacts, token: str | None) -> FastMCP:
                 raise ToolError("A contact with this email address already exists.")
             with _sheet_errors():
                 sheet.append({"name": name, "email": email, "company": company, "note": note})
+        # Outside the lock, so a slow Telegram does not block other requests.
+        if notifier:
+            notifier.contact_added(name, company)
         return "Contact added."
 
     @mcp.custom_route("/health", methods=["GET"])
@@ -92,8 +98,8 @@ def create_server(sheet: Contacts, token: str | None) -> FastMCP:
     return mcp
 
 
-def create_app(sheet: Contacts, token: str | None):
+def create_app(sheet: Contacts, token: str | None, notifier: TelegramNotifier | None = None):
     """Build the ASGI app: Streamable HTTP at /mcp, health check at /health."""
-    return create_server(sheet, token).http_app(
+    return create_server(sheet, token, notifier).http_app(
         path="/mcp", stateless_http=True, max_request_body_size=64 * 1024
     )
