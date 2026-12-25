@@ -51,6 +51,13 @@ class TelegramNotifier:
         text = f"New contact: {name}"
         if company:
             text += f"\nCompany: {company}"
+        self._send(text)
+
+    def known_contact_resubmitted(self) -> None:
+        """Send a fixed text without any contact data. Never raises."""
+        self._send("A known contact submitted the web form again.")
+
+    def _send(self, text: str) -> None:
         try:
             # No parse_mode: the fields are sent as plain text.
             call_api(

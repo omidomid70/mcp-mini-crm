@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 from crm.server import create_app
 from crm.sheets import ContactSheet
 from crm.telegram import TelegramNotifier
+from crm.web import WebSettings
 
 
 def main() -> None:
@@ -19,6 +20,7 @@ def main() -> None:
             ContactSheet.from_env(),
             os.environ.get("MCP_AUTH_TOKEN"),
             TelegramNotifier.from_env(),
+            WebSettings(client_ip_header=os.environ.get("CLIENT_IP_HEADER") or None),
         )
     except RuntimeError as error:
         sys.exit(f"Refusing to start: {error}")

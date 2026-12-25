@@ -10,6 +10,9 @@ services:
       # PORT is provided by Render; the Python version comes from .python-version.
       - key: HOST
         value: 0.0.0.0
+      # Render sits behind Cloudflare, which puts the visitor's IP in this header.
+      - key: CLIENT_IP_HEADER
+        value: cf-connecting-ip
       - key: MCP_AUTH_TOKEN
         sync: false
       - key: GOOGLE_SERVICE_ACCOUNT_B64

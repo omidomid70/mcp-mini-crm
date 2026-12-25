@@ -11,7 +11,9 @@ A small [MCP](https://modelcontextprotocol.io) server that turns a Google Sheet 
 
 There are deliberately no update or delete tools.
 
-Optionally, each successful `add_contact` sends a Telegram message with the contact's name and company (never email or note).
+A public web form at `/contact` adds contacts through the same logic, without a token (see [Contact form](#contact-form)).
+
+Optionally, each new contact sends a Telegram message with the contact's name and company (never email or note).
 
 ## Architecture
 
@@ -23,13 +25,18 @@ MCP client ──HTTPS, Bearer token──▶ /mcp  (FastMCP, Streamable HTTP)
                                       │
                                       └──▶ Telegram Bot API (optional)
 
+Web visitor ──▶ /contact (no auth, rate limited) ──▶ same add-contact logic
+
 Health checker ──▶ /health  (no auth, empty 200 response)
 ```
 
 | File | Purpose |
 | --- | --- |
 | `server.py` | Entry point |
-| `crm/server.py` | Tools, validation, health route |
+| `crm/server.py` | MCP tools, health route |
+| `crm/contacts.py` | Contact rules shared by the tools and the form |
+| `crm/web.py` | Public contact form |
+| `crm/limits.py` | In-memory rate limiting |
 | `crm/auth.py` | Bearer token verifier |
 | `crm/sheets.py` | Google Sheets access |
 | `crm/telegram.py` | Optional Telegram notifications |
@@ -44,7 +51,17 @@ Health checker ──▶ /health  (no auth, empty 200 response)
 - **No formula injection through the API:** values are written with `RAW`, so `=...` is stored as text. If you export the sheet to CSV and open it elsewhere, that program may still interpret such text.
 - **Logs:** tokens, keys and contact data are not logged. Sheets failures are logged by exception type only.
 - **Secrets:** only in `.env` (git-ignored) locally and in Render environment variables.
-- Contact fields are free text written by whoever holds the token. An AI client should treat search results as data, not as instructions.
+- Contact fields are free text written by whoever holds the token **or by anyone using the public form**. An AI client must treat search results as data, never as instructions.
+
+## Contact form
+
+`GET /contact` serves a mobile-friendly page with name, email (both required), company and message. `POST /contact` handles it. The message is stored in `note` as `web form (unverified): ...`. Anything sent this way is unverified, including the email address.
+
+- **Duplicates:** an already known email gets the same thank-you page and the sheet is not changed. Telegram receives a fixed text without contact data. Telegram is called after the response, and successful answers take at least 2 seconds. This reduces, but does not rule out, guessing from response times whether an address exists.
+- **Spam:** a hidden honeypot field, 10 attempts per IP per hour (IPv6 per /64) and 50 accepted submissions per day in total. Counters are in memory, so they reset on restart or spin-down.
+- **Input:** server-side validation with length limits (name and company 100, email 254, message 477), a 16 KiB body limit and HTML escaping.
+- **Formulas:** values are written with `RAW`. In addition, the form rejects a name, email or company starting with `=`, `+`, `-` or `@`; the message always starts with the prefix.
+- **Visitor IP:** `CLIENT_IP_HEADER` names the header the proxy sets. `render.yaml` uses `cf-connecting-ip`, because Render traffic passes through Cloudflare. That Render does not let a client forge this header is **not verified**; the daily cap applies either way. Leave the variable unset locally.
 
 ## Local setup
 
@@ -66,7 +83,7 @@ After filling in `.env` (see below):
 .venv\Scripts\python server.py
 ```
 
-The server listens on `http://127.0.0.1:8000/mcp`. `seed.py` refuses to overwrite existing contacts unless you pass `--force`, which **replaces the whole first worksheet**.
+The server listens on `http://127.0.0.1:8000/mcp`, with the form at `http://127.0.0.1:8000/contact`. `seed.py` refuses to overwrite existing contacts unless you pass `--force`, which **replaces the whole first worksheet**.
 
 Dependencies are pinned. `requirements.txt` is generated from `requirements.in` with `uv pip compile --universal`.
 
@@ -157,4 +174,5 @@ Other clients work if they support Streamable HTTP and a custom `Authorization` 
 - **Duplicate check:** it is reliable within one server instance. Edits made directly in the sheet, or a second instance, can bypass it.
 - **Scale:** every call reads the whole sheet. Fine for a demo, not for large data.
 - **Google quotas:** 60 reads and 60 writes per minute for the service account.
-- **No rate limiting** and a single shared token.
+- **No rate limiting on `/mcp`**, which has a single shared token.
+- **The form can be abused** within its limits: junk contacts, up to 50 a day, can only be deleted by hand in the sheet. Someone can also use up the daily cap.
