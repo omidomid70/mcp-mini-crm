@@ -34,6 +34,10 @@ class FakeSheet:
     def append(self, contact):
         self.contacts.append(contact)
 
+    def append_many(self, contacts):
+        self.bulk_writes = getattr(self, "bulk_writes", 0) + 1
+        self.contacts.extend(contacts)
+
     def append_message(self, message):
         self.messages.append(message)
 
@@ -53,9 +57,9 @@ async def call(sheet, tool, **arguments):
         return (await client.call_tool(tool, arguments)).data
 
 
-async def test_exactly_two_tools(sheet):
+async def test_exactly_three_tools(sheet):
     async with Client(create_server(sheet, TOKEN)) as client:
-        assert {t.name for t in await client.list_tools()} == {"search_contacts", "add_contact"}
+        assert {t.name for t in await client.list_tools()} == {"search_contacts", "add_contact", "add_contacts"}
 
 
 @pytest.mark.parametrize("query", ["ada FICTUM", "imaginary wid", "ADA.FICTUM@example"])
@@ -319,3 +323,123 @@ def test_find_chat_ids_takes_only_private_start_messages():
 
     updates = [update(1, "/start"), update(2, "hello"), update(3, "/start", "group"), {}]
     assert find_chat_ids(updates) == {1}
+
+
+def row(number, **changes):
+    return {"name": f"Bulk {number}", "email": f"bulk{number}@example.com", **changes}
+
+
+async def add_many(sheet, contacts, notifier=None):
+    async with Client(create_server(sheet, TOKEN, notifier)) as client:
+        result = await client.call_tool("add_contacts", {"contacts": contacts})
+    return result.structured_content
+
+
+async def test_bulk_import_skips_bad_rows_and_writes_once(sheet, urlopen):
+    contacts = [
+        row(1, name="  Spaced  ", note="=1+1"),
+        row(2, email="not-an-email"),
+        row(3, email="ADA.fictum@example.com"),
+        row(4, email="BULK1@example.com"),
+        {"company": "secret value"},
+        "not an object",
+        row(7, extra="x"),
+        row(8, name=5),
+        row(9, company="Acme"),
+    ]
+    result = await add_many(sheet, contacts, TelegramNotifier(BOT_TOKEN, "42", "sheet-id"))
+
+    assert result == {
+        "added": 2,
+        "duplicates": 2,
+        "invalid": 5,
+        "skipped": [
+            {"row": 2, "reason": "invalid: email"},
+            {"row": 3, "reason": "duplicate: email already exists"},
+            {"row": 4, "reason": "duplicate: same email as row 1"},
+            {"row": 5, "reason": "invalid: name (missing), email (missing)"},
+            {"row": 6, "reason": "invalid: not a contact object"},
+            {"row": 7, "reason": "invalid: unknown field"},
+            {"row": 8, "reason": "invalid: name"},
+        ],
+    }
+    assert sheet.bulk_writes == 1
+    assert sheet.contacts[len(SEED_CONTACTS) :] == [
+        {"name": "Spaced", "email": "bulk1@example.com", "company": "", "note": "=1+1"},
+        {"name": "Bulk 9", "email": "bulk9@example.com", "company": "Acme", "note": ""},
+    ]
+    urlopen.assert_called_once()
+    assert json.loads(urlopen.call_args.args[0].data) == {
+        "chat_id": "42",
+        "text": "Bulk import: added 2, duplicates 2, invalid 5\n"
+        "https://docs.google.com/spreadsheets/d/sheet-id/edit",
+        "link_preview_options": {"is_disabled": True},
+    }
+
+
+async def test_bulk_import_with_nothing_new_writes_nothing(sheet):
+    notifier = MagicMock(spec=TelegramNotifier)
+    result = await add_many(sheet, [row(1, email="ada.fictum@example.com")], notifier)
+    assert (result["added"], result["duplicates"]) == (0, 1)
+    assert not hasattr(sheet, "bulk_writes")
+    notifier.bulk_imported.assert_called_once_with(0, 1, 0)
+
+
+@pytest.mark.parametrize("size", [0, 101])
+async def test_bulk_import_rejects_wrong_list_size(sheet, size):
+    notifier = MagicMock(spec=TelegramNotifier)
+    with pytest.raises(ToolError):
+        await add_many(sheet, [row(i) for i in range(size)], notifier)
+    assert len(sheet.contacts) == len(SEED_CONTACTS)
+    assert notifier.method_calls == []
+
+
+async def test_bulk_import_sheet_failure_leaks_and_sends_nothing():
+    notifier = MagicMock(spec=TelegramNotifier)
+    with pytest.raises(ToolError, match="unavailable") as error:
+        await add_many(BrokenSheet(), [row(1)], notifier)
+    assert "secret-detail" not in str(error.value)
+    assert notifier.method_calls == []
+
+
+async def test_largest_bulk_request_fits_the_body_limit(sheet):
+    # Astral characters are escaped as two \uXXXX each: the largest JSON encoding.
+    contacts = [
+        {
+            "name": "\U0001F600" * 100,
+            "email": f"{'a' * 239}{i:03}@example.com",
+            "company": "\U0001F600" * 100,
+            "note": "\U0001F600" * 500,
+        }
+        for i in range(100)
+    ]
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "add_contacts", "arguments": {"contacts": contacts}},
+    }
+    headers = {
+        "Authorization": f"Bearer {TOKEN}",
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+    app = create_app(sheet, TOKEN)
+    async with run_asgi_lifespan(app):
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://127.0.0.1") as http:
+            response = await http.post("/mcp", content=json.dumps(request), headers=headers)
+    assert response.status_code == 200
+    assert len(sheet.contacts) == len(SEED_CONTACTS) + 100
+
+
+def test_append_many_is_one_raw_call_that_inserts_rows():
+    contact_sheet = ContactSheet({}, "sheet-id")
+    contact_sheet._worksheet = worksheet = MagicMock()
+    contact_sheet.append_many([row(1, company="", note="=1+1")] * 2)
+    worksheet.append_rows.assert_called_once_with(
+        [["Bulk 1", "bulk1@example.com", "", "=1+1"]] * 2,
+        value_input_option="RAW",
+        insert_data_option="INSERT_ROWS",
+        table_range="A1",
+    )

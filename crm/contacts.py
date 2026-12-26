@@ -5,13 +5,14 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import Annotated, Protocol
+from typing import Annotated, Protocol, TypedDict
 
-from pydantic import StringConstraints
+from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 
 MAX_RESULTS = 20
 SEARCH_FIELDS = ("name", "company", "email")
 MAX_NOTE_LENGTH = 500
+MAX_BULK = 100
 
 # No control characters in single-line fields.
 _LINE = r"^[^\x00-\x1f\x7f]*$"
@@ -27,10 +28,50 @@ Note = Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_NO
 logger = logging.getLogger(__name__)
 
 
+class ContactInput(BaseModel):
+    """One row of a bulk import, with the same rules as add_contact."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: Name
+    email: Email
+    company: Company = ""
+    note: Note = ""
+
+
+class SkippedRow(TypedDict):
+    row: int
+    reason: str
+
+
+class ImportResult(TypedDict):
+    added: int
+    duplicates: int
+    invalid: int
+    skipped: list[SkippedRow]
+
+
+def _invalid_reason(error: ValidationError) -> str:
+    """Name the offending fields, never their values."""
+    fields = []
+    for item in error.errors():
+        if not item["loc"]:
+            return "invalid: not a contact object"
+        field = str(item["loc"][0])
+        if field not in ContactInput.model_fields:
+            field = "unknown field"
+        elif item["type"] == "missing":
+            field += " (missing)"
+        fields.append(field)
+    return "invalid: " + ", ".join(dict.fromkeys(fields))
+
+
 class Contacts(Protocol):
     def rows(self) -> list[dict[str, str]]: ...
 
     def append(self, contact: dict[str, str]) -> None: ...
+
+    def append_many(self, contacts: list[dict[str, str]]) -> None: ...
 
     def append_message(self, message: dict[str, str]) -> None: ...
 
@@ -75,6 +116,41 @@ class ContactBook:
         """Add a contact. Return False, changing nothing, if the email exists."""
         with self._lock, _sheet_errors():
             return self._add(name, email, company, note)
+
+    def add_many(self, items: list[object]) -> ImportResult:
+        """Add all valid, new contacts with one write. Rows are numbered from 1."""
+        valid: list[tuple[int, ContactInput]] = []
+        skipped: list[SkippedRow] = []
+        for number, item in enumerate(items, 1):
+            try:
+                valid.append((number, ContactInput.model_validate(item)))
+            except ValidationError as error:
+                skipped.append({"row": number, "reason": _invalid_reason(error)})
+        invalid = len(skipped)
+
+        new = []
+        with self._lock, _sheet_errors():
+            existing = {row["email"].strip().casefold() for row in self._sheet.rows()}
+            first_seen: dict[str, int] = {}
+            for number, contact in valid:
+                email = contact.email.casefold()
+                if email in existing:
+                    reason = "duplicate: email already exists"
+                elif email in first_seen:
+                    reason = f"duplicate: same email as row {first_seen[email]}"
+                else:
+                    first_seen[email] = number
+                    new.append(contact.model_dump())
+                    continue
+                skipped.append({"row": number, "reason": reason})
+            if new:
+                self._sheet.append_many(new)
+        return {
+            "added": len(new),
+            "duplicates": len(skipped) - invalid,
+            "invalid": invalid,
+            "skipped": sorted(skipped, key=lambda entry: entry["row"]),
+        }
 
     def submit(self, name: str, email: str, company: str, message: str, note: str) -> bool:
         """Save a form message, then add the contact. Return False if it is already known."""

@@ -15,6 +15,13 @@ COLUMNS = ["name", "email", "company", "note"]
 MESSAGES_TITLE = "Messages"
 MESSAGE_COLUMNS = ["timestamp_utc", "name", "email", "company", "message"]
 TIMEOUT_SECONDS = 15
+# RAW: values are stored as typed, never evaluated as formulas.
+# INSERT_ROWS: appending never writes over existing cells.
+APPEND_OPTIONS = {
+    "value_input_option": "RAW",
+    "insert_data_option": "INSERT_ROWS",
+    "table_range": "A1",
+}
 
 
 def load_service_account_info(encoded: str) -> dict:
@@ -83,19 +90,18 @@ class ContactSheet:
     def append(self, contact: dict[str, str]) -> None:
         self._append(self._worksheet, [contact[column] for column in COLUMNS])
 
+    def append_many(self, contacts: list[dict[str, str]]) -> None:
+        """Append all contacts with a single API call."""
+        self._worksheet.append_rows(
+            [[contact[column] for column in COLUMNS] for contact in contacts], **APPEND_OPTIONS
+        )
+
     def append_message(self, message: dict[str, str]) -> None:
         self._append(self._messages_worksheet(), [message[column] for column in MESSAGE_COLUMNS])
 
     @staticmethod
     def _append(worksheet: gspread.Worksheet, row: list[str]) -> None:
-        # RAW: values are stored as typed, never evaluated as formulas.
-        # INSERT_ROWS: appending never writes over existing cells.
-        worksheet.append_row(
-            row,
-            value_input_option="RAW",
-            insert_data_option="INSERT_ROWS",
-            table_range="A1",
-        )
+        worksheet.append_row(row, **APPEND_OPTIONS)
 
     def replace_all(self, contacts: list[dict[str, str]]) -> None:
         """Overwrite the whole worksheet. Used by the seed script only."""

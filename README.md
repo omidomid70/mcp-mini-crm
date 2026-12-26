@@ -8,12 +8,27 @@ A small [MCP](https://modelcontextprotocol.io) server that turns a Google Sheet 
 | --- | --- |
 | `search_contacts(query)` | Case-insensitive search over name, company and email. Returns at most 20 contacts. |
 | `add_contact(name, email, company, note)` | Validates the input and rejects duplicate email addresses. `company` and `note` are optional. |
+| `add_contacts(contacts)` | Bulk import of 1 to 100 contacts with the same rules as `add_contact`. See [Bulk import](#bulk-import). |
 
 There are deliberately no update or delete tools.
 
 A public web form at `/contact` adds contacts through the same logic, without a token (see [Contact form](#contact-form)).
 
 Optionally, new contacts and form submissions send a Telegram message (never an email address, note or message text).
+
+## Bulk import
+
+`add_contacts` takes a list of objects with `name`, `email`, `company` and `note`. Rows are checked one by one, so a bad row does not stop the others. An email that is already in the sheet, or appeared in an earlier valid row (ignoring case), counts as a duplicate. All new rows are written with one `RAW` append that inserts rows.
+
+The result has the counts and, for each skipped row, its number (starting at 1) and a reason naming the fields, not their values:
+
+```json
+{"added": 1, "duplicates": 1, "invalid": 1,
+ "skipped": [{"row": 2, "reason": "invalid: email"},
+             {"row": 3, "reason": "duplicate: same email as row 1"}]}
+```
+
+A list that is empty or longer than 100 is rejected as a whole. With Telegram enabled, each processed call sends one summary with the counts and the sheet link, without contact data. If the sheet cannot be read or written, the call fails and nothing is sent. If the write times out, check the sheet before retrying; rows that arrived are reported as duplicates.
 
 ## Architecture
 
@@ -129,7 +144,7 @@ Without `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` the server runs as before.
 
 A Telegram error or timeout never fails `add_contact`; only the error type is logged. The request can delay the reply by a few seconds. The Bot API URL contains the token, so the request uses the standard library's `urllib`, which does not log URLs.
 
-Messages for `add_contact` contain name and company. Messages for form submissions add a link to the sheet, built from `GOOGLE_SHEET_ID`; for a known contact there is only a fixed text and the link. The message text is never sent. Name and company are formatted as `code` ([message entities](https://core.telegram.org/bots/api#messageentity)). Use fictional data only.
+Messages for `add_contact` contain name and company. `add_contacts` sends one summary with counts and the sheet link. Messages for form submissions add a link to the sheet, built from `GOOGLE_SHEET_ID`; for a known contact there is only a fixed text and the link. The message text is never sent. Name and company are formatted as `code` ([message entities](https://core.telegram.org/bots/api#messageentity)). Use fictional data only.
 
 ## Render deployment
 

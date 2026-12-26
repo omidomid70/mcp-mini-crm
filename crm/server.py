@@ -1,8 +1,8 @@
-"""The MCP server: two tools, a health check and the public contact form."""
+"""The MCP server: three tools, a health check and the public contact form."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -11,7 +11,18 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from crm.auth import SharedTokenVerifier
-from crm.contacts import Company, ContactBook, Contacts, Email, Name, Note, SheetUnavailable
+from crm.contacts import (
+    MAX_BULK,
+    Company,
+    ContactBook,
+    ContactInput,
+    Contacts,
+    Email,
+    ImportResult,
+    Name,
+    Note,
+    SheetUnavailable,
+)
 from crm.telegram import TelegramNotifier
 from crm.web import WebSettings, add_contact_form
 
@@ -20,6 +31,19 @@ Query = Annotated[
     StringConstraints(strip_whitespace=True, min_length=1, max_length=100),
     Field(description="Text to look for in name, company or email"),
 ]
+# Rows are typed Any so that one bad row does not reject the whole call. Each is
+# validated separately; the schema only tells clients what a row looks like.
+Rows = Annotated[
+    list[Any],
+    Field(
+        min_length=1,
+        max_length=MAX_BULK,
+        description="Contacts to add",
+        json_schema_extra={"items": ContactInput.model_json_schema()},
+    ),
+]
+# Room for 100 contacts at maximum length, even with every character escaped.
+MAX_MCP_BODY_BYTES = 1024 * 1024
 
 
 @contextmanager
@@ -57,6 +81,15 @@ def create_server(
             notifier.contact_added(name, company)
         return "Contact added."
 
+    @mcp.tool(annotations={"destructiveHint": False})
+    def add_contacts(contacts: Rows) -> ImportResult:
+        """Add up to 100 contacts. Invalid rows and duplicate emails are skipped and reported."""
+        with _tool_errors():
+            result = book.add_many(contacts)
+        if notifier:
+            notifier.bulk_imported(result["added"], result["duplicates"], result["invalid"])
+        return result
+
     @mcp.custom_route("/health", methods=["GET"])
     async def health(request: Request) -> Response:
         return Response(status_code=200)
@@ -73,5 +106,5 @@ def create_app(
 ):
     """Build the ASGI app: MCP at /mcp, plus the public /health and /contact routes."""
     return create_server(sheet, token, notifier, web).http_app(
-        path="/mcp", stateless_http=True, max_request_body_size=64 * 1024
+        path="/mcp", stateless_http=True, max_request_body_size=MAX_MCP_BODY_BYTES
     )

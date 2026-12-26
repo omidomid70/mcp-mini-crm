@@ -89,6 +89,11 @@ class TelegramNotifier:
         """Send a fixed text and the sheet link, without contact data. Never raises."""
         self._send(self._with_link("A known contact submitted the web form again."))
 
+    def bulk_imported(self, added: int, duplicates: int, invalid: int) -> None:
+        """Send the counts of a bulk import and the sheet link. Never raises."""
+        text = f"Bulk import: added {added}, duplicates {duplicates}, invalid {invalid}"
+        self._send(self._with_link(text))
+
     def _with_link(self, text: str) -> str:
         return f"{text}\n{self._sheet_link}" if self._sheet_link else text
 
