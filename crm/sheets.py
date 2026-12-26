@@ -12,6 +12,8 @@ from google.oauth2.service_account import Credentials
 # were explicitly shared with it.
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 COLUMNS = ["name", "email", "company", "note"]
+MESSAGES_TITLE = "Messages"
+MESSAGE_COLUMNS = ["timestamp_utc", "name", "email", "company", "message"]
 TIMEOUT_SECONDS = 15
 
 
@@ -25,7 +27,7 @@ def load_service_account_info(encoded: str) -> dict:
 
 
 class ContactSheet:
-    """Contacts stored in the first worksheet, with a header row."""
+    """Contacts in the first worksheet and form messages in "Messages", both with a header row."""
 
     def __init__(self, service_account_info: dict, sheet_id: str) -> None:
         self._info = service_account_info
@@ -40,11 +42,34 @@ class ContactSheet:
         return cls(load_service_account_info(encoded), sheet_id)
 
     @cached_property
-    def _worksheet(self) -> gspread.Worksheet:
+    def _spreadsheet(self) -> gspread.Spreadsheet:
         credentials = Credentials.from_service_account_info(self._info, scopes=SCOPES)
         client = gspread.authorize(credentials)
         client.set_timeout(TIMEOUT_SECONDS)
-        return client.open_by_key(self._sheet_id).sheet1
+        return client.open_by_key(self._sheet_id)
+
+    @cached_property
+    def _worksheet(self) -> gspread.Worksheet:
+        return self._spreadsheet.sheet1
+
+    def _messages_worksheet(self) -> gspread.Worksheet:
+        """Return the Messages tab, creating it and its header row if missing.
+
+        Not cached, so deleting the tab while the server runs does no harm.
+        """
+        try:
+            worksheet = self._spreadsheet.worksheet(MESSAGES_TITLE)
+        except gspread.WorksheetNotFound:
+            # Without an index the new tab goes last, so contacts stay first.
+            worksheet = self._spreadsheet.add_worksheet(
+                MESSAGES_TITLE, rows=100, cols=len(MESSAGE_COLUMNS)
+            )
+        # The first tab holds the contacts: never mix messages into it.
+        if worksheet.index == 0:
+            raise RuntimeError("The Messages tab must not be the first tab.")
+        if not any(worksheet.row_values(1)):
+            worksheet.update([MESSAGE_COLUMNS], "A1", value_input_option="RAW")
+        return worksheet
 
     def rows(self) -> list[dict[str, str]]:
         """Return all contacts, without the header row."""
@@ -56,10 +81,19 @@ class ContactSheet:
         ]
 
     def append(self, contact: dict[str, str]) -> None:
+        self._append(self._worksheet, [contact[column] for column in COLUMNS])
+
+    def append_message(self, message: dict[str, str]) -> None:
+        self._append(self._messages_worksheet(), [message[column] for column in MESSAGE_COLUMNS])
+
+    @staticmethod
+    def _append(worksheet: gspread.Worksheet, row: list[str]) -> None:
         # RAW: values are stored as typed, never evaluated as formulas.
-        self._worksheet.append_row(
-            [contact[column] for column in COLUMNS],
+        # INSERT_ROWS: appending never writes over existing cells.
+        worksheet.append_row(
+            row,
             value_input_option="RAW",
+            insert_data_option="INSERT_ROWS",
             table_range="A1",
         )
 

@@ -13,7 +13,7 @@ There are deliberately no update or delete tools.
 
 A public web form at `/contact` adds contacts through the same logic, without a token (see [Contact form](#contact-form)).
 
-Optionally, each new contact sends a Telegram message with the contact's name and company (never email or note).
+Optionally, new contacts and form submissions send a Telegram message (never an email address, note or message text).
 
 ## Architecture
 
@@ -22,6 +22,7 @@ MCP client ──HTTPS, Bearer token──▶ /mcp  (FastMCP, Streamable HTTP)
                                       │
                                       ▼
                                  Google Sheets API (service account) ──▶ one sheet
+                                      │                                  (contacts, Messages)
                                       │
                                       └──▶ Telegram Bot API (optional)
 
@@ -48,6 +49,7 @@ Health checker ──▶ /health  (no auth, empty 200 response)
 - **Auth:** every request to `/mcp` needs a Bearer token. It is compared in constant time, and the server refuses to start if it is missing or shorter than 32 characters.
 - **This is demo-grade auth.** One shared, static token has no per-user identity, expiry or revocation. A real client project would use OAuth/JWT. FastMCP's `StaticTokenVerifier` is documented as development-only, so this project has its own small `TokenVerifier`.
 - **Least privilege:** the service account requests only the Sheets scope, needs no IAM role, and can only open sheets shared with it. Share exactly one sheet.
+- **Sheet access:** the sheet holds names, email addresses and messages. Keep its sharing restricted; Telegram messages contain a link to it.
 - **No formula injection through the API:** values are written with `RAW`, so `=...` is stored as text. If you export the sheet to CSV and open it elsewhere, that program may still interpret such text.
 - **Logs:** tokens, keys and contact data are not logged. Sheets failures are logged by exception type only.
 - **Secrets:** only in `.env` (git-ignored) locally and in Render environment variables.
@@ -55,12 +57,15 @@ Health checker ──▶ /health  (no auth, empty 200 response)
 
 ## Contact form
 
-`GET /contact` serves a mobile-friendly page with name, email (both required), company and message. `POST /contact` handles it. The message is stored in `note` as `web form (unverified): ...`. Anything sent this way is unverified, including the email address.
+`GET /contact` serves a mobile-friendly page with name, email (both required), company and message. `POST /contact` handles it. Anything sent this way is unverified, including the email address. For a new contact, the message is also stored in `note` as `web form (unverified): ...`.
 
-- **Duplicates:** an already known email gets the same thank-you page and the sheet is not changed. Telegram receives a fixed text without contact data. Telegram is called after the response, and successful answers take at least 2 seconds. This reduces, but does not rule out, guessing from response times whether an address exists.
+- **Messages tab:** every accepted submission, from new and known contacts, adds a row to a second worksheet `Messages` (UTC timestamp, name, email, company, message). The tab and its header row are created if missing. Contacts must stay the first tab. Writes use `RAW` and insert new rows, so existing rows are not overwritten. The message is saved before the contact; if the second write fails and the visitor retries, the message appears twice.
+
+- **Duplicates:** an already known email gets the same thank-you page and the sheet is not changed. Telegram receives a fixed text and the sheet link, without contact data. Telegram is called after the response, and successful answers take at least 2 seconds. This reduces, but does not rule out, guessing from response times whether an address exists.
 - **Spam:** a hidden honeypot field, 10 attempts per IP per hour (IPv6 per /64) and 50 accepted submissions per day in total. Counters are in memory, so they reset on restart or spin-down.
 - **Input:** server-side validation with length limits (name and company 100, email 254, message 477), a 16 KiB body limit and HTML escaping.
-- **Formulas:** values are written with `RAW`. In addition, the form rejects a name, email or company starting with `=`, `+`, `-` or `@`; the message always starts with the prefix.
+- **Links:** name and company must not contain URLs or domain-like text (`://`, `www.`, `example.com`, IP addresses), because Telegram makes it clickable. This also rejects company names such as `Booking.com`. It does not catch `@username` mentions, phone numbers or spelled-out addresses. The message may contain links.
+- **Formulas:** values are written with `RAW`. In addition, the form rejects a name, email or company starting with `=`, `+`, `-` or `@`; the note always starts with the prefix. The `message` column in `Messages` is stored as typed, so be careful when exporting it to CSV.
 - **Visitor IP:** `CLIENT_IP_HEADER` names the header the proxy sets. `render.yaml` uses `cf-connecting-ip`, because Render traffic passes through Cloudflare. That Render does not let a client forge this header is **not verified**; the daily cap applies either way. Leave the variable unset locally.
 
 ## Local setup
@@ -124,7 +129,7 @@ Without `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` the server runs as before.
 
 A Telegram error or timeout never fails `add_contact`; only the error type is logged. The request can delay the reply by a few seconds. The Bot API URL contains the token, so the request uses the standard library's `urllib`, which does not log URLs.
 
-The message sends the contact's name and company to Telegram. Use fictional data only.
+Messages for `add_contact` contain name and company. Messages for form submissions add a link to the sheet, built from `GOOGLE_SHEET_ID`; for a known contact there is only a fixed text and the link. The message text is never sent. Use fictional data only.
 
 ## Render deployment
 
@@ -175,4 +180,4 @@ Other clients work if they support Streamable HTTP and a custom `Authorization` 
 - **Scale:** every call reads the whole sheet. Fine for a demo, not for large data.
 - **Google quotas:** 60 reads and 60 writes per minute for the service account.
 - **No rate limiting on `/mcp`**, which has a single shared token.
-- **The form can be abused** within its limits: junk contacts, up to 50 a day, can only be deleted by hand in the sheet. Someone can also use up the daily cap.
+- **The form can be abused** within its limits: up to 50 junk contacts and messages a day can only be deleted by hand in the sheet. Someone can also use up the daily cap.

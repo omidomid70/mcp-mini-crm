@@ -26,12 +26,16 @@ NEW_CONTACT = {"name": "Zed New", "email": "zed.new@example.com", "company": "Ac
 class FakeSheet:
     def __init__(self, contacts=()):
         self.contacts = [dict(c) for c in contacts]
+        self.messages = []
 
     def rows(self):
         return [dict(c) for c in self.contacts]
 
     def append(self, contact):
         self.contacts.append(contact)
+
+    def append_message(self, message):
+        self.messages.append(message)
 
 
 class BrokenSheet(FakeSheet):
@@ -128,12 +132,15 @@ async def test_sheet_errors_leak_nothing(tool, arguments, caplog):
         assert "secret-detail" not in text and "jane@example.com" not in text
 
 
-def test_append_writes_raw_values():
+def test_append_writes_raw_values_and_inserts_rows():
     contact_sheet = ContactSheet({}, "sheet-id")
     contact_sheet._worksheet = worksheet = MagicMock()
     contact_sheet.append({"name": "=1+1", "email": "a@example.com", "company": "", "note": ""})
     worksheet.append_row.assert_called_once_with(
-        ["=1+1", "a@example.com", "", ""], value_input_option="RAW", table_range="A1"
+        ["=1+1", "a@example.com", "", ""],
+        value_input_option="RAW",
+        insert_data_option="INSERT_ROWS",
+        table_range="A1",
     )
 
 

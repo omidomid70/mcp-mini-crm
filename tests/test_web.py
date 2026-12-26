@@ -1,15 +1,18 @@
 """Public contact form. Sheet and Telegram are fakes."""
 
 from contextlib import asynccontextmanager
+from datetime import datetime
 from itertools import count
 from unittest.mock import MagicMock
 from urllib.parse import urlencode
 
+import gspread
 import httpx2
 import pytest
 
 from crm.limits import RateLimiter, client_key
 from crm.server import create_app
+from crm.sheets import MESSAGE_COLUMNS, ContactSheet
 from crm.telegram import TelegramNotifier
 from crm.web import MAX_MESSAGE_LENGTH, NOTE_PREFIX, WebSettings
 from seed import SEED_CONTACTS
@@ -65,7 +68,10 @@ async def test_submission_is_stored_with_prefix_and_notifies(sheet, notifier):
         "company": "Acme Fiction",
         "note": NOTE_PREFIX + "line one\nline two",
     }
-    notifier.contact_added.assert_called_once_with("Vera Visitor", "Acme Fiction")
+    notifier.form_submitted.assert_called_once_with("Vera Visitor", "Acme Fiction")
+    [saved] = sheet.messages
+    assert datetime.strptime(saved.pop("timestamp_utc"), "%Y-%m-%dT%H:%M:%SZ")
+    assert saved == {**VALID, "message": "line one\nline two"}
 
 
 async def test_duplicate_looks_the_same_and_changes_nothing(sheet, notifier):
@@ -75,15 +81,131 @@ async def test_duplicate_looks_the_same_and_changes_nothing(sheet, notifier):
         duplicate = await post(http, {**VALID, "email": "ADA.Fictum@example.com"})
     assert (duplicate.status_code, duplicate.text) == (new.status_code, new.text)
     assert sheet.rows() == before
+    assert [m["email"] for m in sheet.messages] == [VALID["email"], "ADA.Fictum@example.com"]
     notifier.known_contact_resubmitted.assert_called_once_with()
-    notifier.contact_added.assert_called_once()
+    notifier.form_submitted.assert_called_once()
 
 
-def test_resubmission_text_is_fixed(monkeypatch):
-    call_api = MagicMock()
-    monkeypatch.setattr("crm.telegram.call_api", call_api)
-    TelegramNotifier("t", "1").known_contact_resubmitted()
-    assert call_api.call_args.args[2]["text"] == "A known contact submitted the web form again."
+SHEET_LINK = "https://docs.google.com/spreadsheets/d/sheet-id/edit"
+
+
+@pytest.fixture
+def call_api(monkeypatch):
+    """No test talks to the real Telegram."""
+    mock = MagicMock()
+    monkeypatch.setattr("crm.telegram.call_api", mock)
+    return mock
+
+
+async def test_form_telegram_texts_have_link_but_no_message(sheet, call_api, monkeypatch):
+    for name, value in (
+        ("TELEGRAM_BOT_TOKEN", "t"),
+        ("TELEGRAM_CHAT_ID", "1"),
+        ("GOOGLE_SHEET_ID", "sheet-id"),
+    ):
+        monkeypatch.setenv(name, value)
+    secret = {**VALID, "message": "do not forward this"}
+    async with browser(sheet, TelegramNotifier.from_env()) as http:
+        await post(http, secret)
+        await post(http, {**secret, "email": "ada.fictum@example.com"})
+    assert [c.args[2]["text"] for c in call_api.call_args_list] == [
+        f"New contact: Vera Visitor\nCompany: Acme Fiction\n{SHEET_LINK}",
+        f"A known contact submitted the web form again.\n{SHEET_LINK}",
+    ]
+
+
+@pytest.mark.parametrize("field", ["name", "company"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://evil",
+        "Visit www.evil",
+        "evil.com",
+        "Buy at Shop.Example now",
+        "t.me/somebot",
+        "me@evil.org",
+        "192.168.0.1",
+        "evil\uff0ecom",
+        "evil\u3002com",
+        "evil\u200b.com",
+        "пример.рф",
+        "example.xn--p1ai",
+    ],
+)
+async def test_links_in_name_and_company_are_rejected(sheet, notifier, field, value):
+    async with browser(sheet, notifier) as http:
+        response = await post(http, {**VALID, field: value})
+    assert response.status_code == 422 and "no web addresses" in response.text
+    assert sheet.messages == [] and len(sheet.contacts) == len(SEED_CONTACTS)
+    assert notifier.method_calls == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["J.R.R. Tolkien", "St. John", "Acme Inc.", "Smith & Co. Ltd", "Version 2.0 Labs"],
+)
+async def test_ordinary_dots_are_accepted(sheet, value):
+    async with browser(sheet) as http:
+        response = await post(http, {**VALID, "name": value, "company": value})
+    assert response.status_code == 200
+    assert sheet.contacts[-1]["name"] == value
+
+
+async def test_links_are_allowed_in_the_message(sheet):
+    async with browser(sheet) as http:
+        response = await post(http, {**VALID, "message": "see https://example.com"})
+    assert response.status_code == 200
+    assert sheet.messages[0]["message"] == "see https://example.com"
+
+
+MESSAGE = dict.fromkeys(MESSAGE_COLUMNS, "=1+1")
+
+
+def messages_tab(index=1, header=()):
+    worksheet = MagicMock()
+    worksheet.index = index
+    worksheet.row_values.return_value = list(header)
+    return worksheet
+
+
+def contact_sheet_with(spreadsheet):
+    contact_sheet = ContactSheet({}, "sheet-id")
+    contact_sheet._spreadsheet = spreadsheet
+    return contact_sheet
+
+
+def test_missing_messages_tab_is_created_last_with_header():
+    spreadsheet, tab = MagicMock(), messages_tab()
+    spreadsheet.worksheet.side_effect = gspread.WorksheetNotFound("Messages")
+    spreadsheet.add_worksheet.return_value = tab
+    contact_sheet_with(spreadsheet).append_message(MESSAGE)
+    spreadsheet.add_worksheet.assert_called_once_with("Messages", rows=100, cols=5)
+    tab.update.assert_called_once_with([MESSAGE_COLUMNS], "A1", value_input_option="RAW")
+    tab.append_row.assert_called_once_with(
+        ["=1+1"] * 5,
+        value_input_option="RAW",
+        insert_data_option="INSERT_ROWS",
+        table_range="A1",
+    )
+    assert spreadsheet.sheet1.method_calls == []
+
+
+def test_existing_messages_tab_is_reused():
+    spreadsheet, tab = MagicMock(), messages_tab(header=MESSAGE_COLUMNS)
+    spreadsheet.worksheet.return_value = tab
+    contact_sheet_with(spreadsheet).append_message(MESSAGE)
+    spreadsheet.add_worksheet.assert_not_called()
+    tab.update.assert_not_called()
+    tab.append_row.assert_called_once()
+
+
+def test_messages_are_never_written_to_the_first_tab():
+    spreadsheet, tab = MagicMock(), messages_tab(index=0)
+    spreadsheet.worksheet.return_value = tab
+    with pytest.raises(RuntimeError):
+        contact_sheet_with(spreadsheet).append_message(MESSAGE)
+    tab.update.assert_not_called()
+    tab.append_row.assert_not_called()
 
 
 async def test_honeypot_stores_and_sends_nothing(sheet, notifier):
@@ -91,6 +213,7 @@ async def test_honeypot_stores_and_sends_nothing(sheet, notifier):
         response = await post(http, {**VALID, "website": "http://spam.example"})
     assert response.status_code == 200 and "Thank you" in response.text
     assert len(sheet.contacts) == len(SEED_CONTACTS)
+    assert sheet.messages == []
     assert notifier.method_calls == []
 
 

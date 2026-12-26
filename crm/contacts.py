@@ -4,6 +4,7 @@ import logging
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from typing import Annotated, Protocol
 
 from pydantic import StringConstraints
@@ -30,6 +31,8 @@ class Contacts(Protocol):
     def rows(self) -> list[dict[str, str]]: ...
 
     def append(self, contact: dict[str, str]) -> None: ...
+
+    def append_message(self, message: dict[str, str]) -> None: ...
 
 
 class SheetUnavailable(Exception):
@@ -71,8 +74,26 @@ class ContactBook:
     def add(self, name: str, email: str, company: str, note: str) -> bool:
         """Add a contact. Return False, changing nothing, if the email exists."""
         with self._lock, _sheet_errors():
-            rows = self._sheet.rows()
-            if any(row["email"].strip().casefold() == email.casefold() for row in rows):
-                return False
-            self._sheet.append({"name": name, "email": email, "company": company, "note": note})
+            return self._add(name, email, company, note)
+
+    def submit(self, name: str, email: str, company: str, message: str, note: str) -> bool:
+        """Save a form message, then add the contact. Return False if it is already known."""
+        with self._lock, _sheet_errors():
+            # Message first: if the second write fails, the message is not lost.
+            self._sheet.append_message(
+                {
+                    "timestamp_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "name": name,
+                    "email": email,
+                    "company": company,
+                    "message": message,
+                }
+            )
+            return self._add(name, email, company, note)
+
+    def _add(self, name: str, email: str, company: str, note: str) -> bool:
+        rows = self._sheet.rows()
+        if any(row["email"].strip().casefold() == email.casefold() for row in rows):
+            return False
+        self._sheet.append({"name": name, "email": email, "company": company, "note": note})
         return True
