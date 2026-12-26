@@ -114,41 +114,16 @@ async def test_form_telegram_texts_have_link_but_no_message(sheet, call_api, mon
     ]
 
 
-@pytest.mark.parametrize("field", ["name", "company"])
 @pytest.mark.parametrize(
     "value",
-    [
-        "http://evil",
-        "Visit www.evil",
-        "evil.com",
-        "Buy at Shop.Example now",
-        "t.me/somebot",
-        "me@evil.org",
-        "192.168.0.1",
-        "evil\uff0ecom",
-        "evil\u3002com",
-        "evil\u200b.com",
-        "пример.рф",
-        "example.xn--p1ai",
-    ],
+    ["Dr.Müller", "St.Pölten", "J.R.R. Tolkien", "Booking.com", "www.example.com"],
 )
-async def test_links_in_name_and_company_are_rejected(sheet, notifier, field, value):
+async def test_dotted_names_are_accepted(sheet, notifier, value):
     async with browser(sheet, notifier) as http:
-        response = await post(http, {**VALID, field: value})
-    assert response.status_code == 422 and "no web addresses" in response.text
-    assert sheet.messages == [] and len(sheet.contacts) == len(SEED_CONTACTS)
-    assert notifier.method_calls == []
-
-
-@pytest.mark.parametrize(
-    "value",
-    ["J.R.R. Tolkien", "St. John", "Acme Inc.", "Smith & Co. Ltd", "Version 2.0 Labs"],
-)
-async def test_ordinary_dots_are_accepted(sheet, value):
-    async with browser(sheet) as http:
         response = await post(http, {**VALID, "name": value, "company": value})
     assert response.status_code == 200
     assert sheet.contacts[-1]["name"] == value
+    notifier.form_submitted.assert_called_once_with(value, value)
 
 
 async def test_links_are_allowed_in_the_message(sheet):

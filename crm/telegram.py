@@ -33,6 +33,29 @@ def call_api(token: str, method: str, payload: dict | None = None):
     return body["result"]
 
 
+def _utf16_length(text: str) -> int:
+    """Length in UTF-16 code units, the unit of Telegram entity offsets."""
+    return sum(2 if ord(char) > 0xFFFF else 1 for char in text)
+
+
+def _new_contact_message(name: str, company: str) -> tuple[str, list[dict]]:
+    """Build the text and mark name and company as "code".
+
+    Telegram does not turn text inside a code entity into links, mentions or
+    phone numbers.
+    """
+    text = ""
+    entities = []
+    for label, value in (("New contact: ", name), ("\nCompany: ", company)):
+        if value:
+            text += label
+            entities.append(
+                {"type": "code", "offset": _utf16_length(text), "length": _utf16_length(value)}
+            )
+            text += value
+    return text, entities
+
+
 class TelegramNotifier:
     def __init__(self, token: str, chat_id: str, sheet_id: str = "") -> None:
         self._token = token
@@ -54,37 +77,31 @@ class TelegramNotifier:
 
     def contact_added(self, name: str, company: str) -> None:
         """Send name and company. Never raises."""
-        self._send(self._new_contact_text(name, company))
+        self._send(*_new_contact_message(name, company))
 
     def form_submitted(self, name: str, company: str) -> None:
         """Like contact_added, plus a link to the sheet. Never raises."""
-        self._send(self._with_link(self._new_contact_text(name, company)))
+        text, entities = _new_contact_message(name, company)
+        # The link goes after the entities, so their offsets stay valid.
+        self._send(self._with_link(text), entities)
 
     def known_contact_resubmitted(self) -> None:
         """Send a fixed text and the sheet link, without contact data. Never raises."""
         self._send(self._with_link("A known contact submitted the web form again."))
 
-    @staticmethod
-    def _new_contact_text(name: str, company: str) -> str:
-        text = f"New contact: {name}"
-        if company:
-            text += f"\nCompany: {company}"
-        return text
-
     def _with_link(self, text: str) -> str:
         return f"{text}\n{self._sheet_link}" if self._sheet_link else text
 
-    def _send(self, text: str) -> None:
+    def _send(self, text: str, entities: list[dict] | None = None) -> None:
+        payload = {
+            "chat_id": self._chat_id,
+            "text": text,
+            "link_preview_options": {"is_disabled": True},
+        }
+        if entities:
+            payload["entities"] = entities
         try:
-            # No parse_mode: the fields are sent as plain text.
-            call_api(
-                self._token,
-                "sendMessage",
-                {
-                    "chat_id": self._chat_id,
-                    "text": text,
-                    "link_preview_options": {"is_disabled": True},
-                },
-            )
+            # No parse_mode: nothing in the text is interpreted as markup.
+            call_api(self._token, "sendMessage", payload)
         except Exception as error:
             logger.warning("Telegram notification failed: %s", type(error).__name__)

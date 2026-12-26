@@ -2,9 +2,7 @@
 
 import asyncio
 import html
-import re
 import time
-import unicodedata
 from dataclasses import dataclass
 from typing import Annotated
 from urllib.parse import parse_qsl
@@ -46,38 +44,19 @@ def _not_a_formula(value: str) -> str:
     return value
 
 
-# A scheme, "www.", an IPv4 address, or a dot between a letter or digit and
-# something that looks like a top-level domain ("example.com", "t.me").
-_LINK = re.compile(
-    r"://|\bwww\.|(?:\d{1,3}\.){3}\d{1,3}|[^\W_]\.(?:[^\W\d_]{2}|xn--)", re.IGNORECASE
-)
-
-
-def _not_a_link(value: str) -> str:
-    # Telegram turns such text into a clickable link. Undo look-alike dots
-    # (full width, ideographic) and drop invisible characters before checking.
-    plain = unicodedata.normalize("NFKC", value).replace("\u3002", ".")
-    plain = "".join(char for char in plain if unicodedata.category(char) != "Cf")
-    if _LINK.search(plain):
-        raise ValueError("link")
-    return value
-
-
 class ContactForm(BaseModel):
-    name: Annotated[Name, AfterValidator(_not_a_formula), AfterValidator(_not_a_link)]
+    name: Annotated[Name, AfterValidator(_not_a_formula)]
     email: Annotated[Email, AfterValidator(_not_a_formula)]
-    company: Annotated[
-        Company, AfterValidator(_not_a_formula), AfterValidator(_not_a_link)
-    ] = ""
+    company: Annotated[Company, AfterValidator(_not_a_formula)] = ""
     message: Annotated[
         str, StringConstraints(strip_whitespace=True, max_length=MAX_MESSAGE_LENGTH)
     ] = ""
 
 
 ERRORS = {
-    "name": "Enter your name (up to 100 characters, no web addresses, not starting with = + - @).",
+    "name": "Enter your name (up to 100 characters, not starting with = + - @).",
     "email": "Enter a valid email address.",
-    "company": "Company: up to 100 characters, no web addresses, not starting with = + - @.",
+    "company": "Company: up to 100 characters, not starting with = + - @.",
     "message": f"Message: up to {MAX_MESSAGE_LENGTH} characters.",
 }
 

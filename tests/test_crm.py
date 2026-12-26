@@ -232,9 +232,47 @@ async def test_add_contact_sends_name_and_company_only(sheet, urlopen):
     assert json.loads(request.data) == {
         "chat_id": "42",
         "text": "New contact: Zed New\nCompany: Acme Fiction",
+        "entities": [
+            {"type": "code", "offset": 13, "length": 7},
+            {"type": "code", "offset": 30, "length": 12},
+        ],
         "link_preview_options": {"is_disabled": True},
     }
     assert urlopen.call_args.kwargs["timeout"] == TIMEOUT_SECONDS
+
+
+def marked_texts(payload):
+    """Cut out the entities the way Telegram counts: in UTF-16 code units."""
+    units = payload["text"].encode("utf-16-le")
+    return [
+        units[2 * e["offset"] : 2 * (e["offset"] + e["length"])].decode("utf-16-le")
+        for e in payload["entities"]
+        if e["type"] == "code"
+    ]
+
+
+@pytest.mark.parametrize("method", ["contact_added", "form_submitted"])
+@pytest.mark.parametrize(
+    "name, company",
+    [
+        ("Dr.Müller", "St.Pölten"),
+        ("😀 @somebot", "𝔸cme evil.com +43 660 1234567"),
+        ("t.me/x", ""),
+    ],
+)
+def test_name_and_company_are_code_entities(urlopen, method, name, company):
+    notifier = TelegramNotifier(BOT_TOKEN, "42", "sheet-id")
+    getattr(notifier, method)(name, company)
+    payload = json.loads(urlopen.call_args.args[0].data)
+    assert marked_texts(payload) == [value for value in (name, company) if value]
+    assert "parse_mode" not in payload
+    link = "https://docs.google.com/spreadsheets/d/sheet-id/edit"
+    assert payload["text"].endswith(link) is (method == "form_submitted")
+
+
+def test_known_contact_message_has_no_entities(urlopen):
+    TelegramNotifier(BOT_TOKEN, "42", "sheet-id").known_contact_resubmitted()
+    assert "entities" not in json.loads(urlopen.call_args.args[0].data)
 
 
 async def test_rejected_contact_sends_nothing(sheet, urlopen):

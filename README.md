@@ -64,7 +64,7 @@ Health checker ──▶ /health  (no auth, empty 200 response)
 - **Duplicates:** an already known email gets the same thank-you page and the sheet is not changed. Telegram receives a fixed text and the sheet link, without contact data. Telegram is called after the response, and successful answers take at least 2 seconds. This reduces, but does not rule out, guessing from response times whether an address exists.
 - **Spam:** a hidden honeypot field, 10 attempts per IP per hour (IPv6 per /64) and 50 accepted submissions per day in total. Counters are in memory, so they reset on restart or spin-down.
 - **Input:** server-side validation with length limits (name and company 100, email 254, message 477), a 16 KiB body limit and HTML escaping.
-- **Links:** name and company must not contain URLs or domain-like text (`://`, `www.`, `example.com`, IP addresses), because Telegram makes it clickable. This also rejects company names such as `Booking.com`. It does not catch `@username` mentions, phone numbers or spelled-out addresses. The message may contain links.
+- **Links in Telegram:** name and company may contain dots or look like web addresses (`Dr.Müller`, `Booking.com`). In Telegram they are sent as `code` entities (no `parse_mode`), so they are not turned into links, mentions or phone numbers. The sheet link stays clickable. The `Messages` tab and contacts hold the text as typed.
 - **Formulas:** values are written with `RAW`. In addition, the form rejects a name, email or company starting with `=`, `+`, `-` or `@`; the note always starts with the prefix. The `message` column in `Messages` is stored as typed, so be careful when exporting it to CSV.
 - **Visitor IP:** `CLIENT_IP_HEADER` names the header the proxy sets. `render.yaml` uses `cf-connecting-ip`, because Render traffic passes through Cloudflare. That Render does not let a client forge this header is **not verified**; the daily cap applies either way. Leave the variable unset locally.
 
@@ -129,7 +129,7 @@ Without `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` the server runs as before.
 
 A Telegram error or timeout never fails `add_contact`; only the error type is logged. The request can delay the reply by a few seconds. The Bot API URL contains the token, so the request uses the standard library's `urllib`, which does not log URLs.
 
-Messages for `add_contact` contain name and company. Messages for form submissions add a link to the sheet, built from `GOOGLE_SHEET_ID`; for a known contact there is only a fixed text and the link. The message text is never sent. Use fictional data only.
+Messages for `add_contact` contain name and company. Messages for form submissions add a link to the sheet, built from `GOOGLE_SHEET_ID`; for a known contact there is only a fixed text and the link. The message text is never sent. Name and company are formatted as `code` ([message entities](https://core.telegram.org/bots/api#messageentity)). Use fictional data only.
 
 ## Render deployment
 
