@@ -27,6 +27,7 @@ class FakeSheet:
     def __init__(self, contacts=()):
         self.contacts = [dict(c) for c in contacts]
         self.messages = []
+        self.history = []
 
     def rows(self):
         return [dict(c) for c in self.contacts]
@@ -37,6 +38,18 @@ class FakeSheet:
     def append_many(self, contacts):
         self.bulk_writes = getattr(self, "bulk_writes", 0) + 1
         self.contacts.extend(contacts)
+
+    def numbered_rows(self):
+        return list(enumerate(self.rows(), 2))
+
+    def update(self, number, contact):
+        self.contacts[number - 2] = dict(contact)
+
+    def delete(self, number):
+        del self.contacts[number - 2]
+
+    def append_history(self, entry):
+        self.history.append(entry)
 
     def append_message(self, message):
         self.messages.append(message)
@@ -57,9 +70,15 @@ async def call(sheet, tool, **arguments):
         return (await client.call_tool(tool, arguments)).data
 
 
-async def test_exactly_three_tools(sheet):
+async def test_exactly_these_tools(sheet):
     async with Client(create_server(sheet, TOKEN)) as client:
-        assert {t.name for t in await client.list_tools()} == {"search_contacts", "add_contact", "add_contacts"}
+        assert {t.name for t in await client.list_tools()} == {
+            "search_contacts",
+            "add_contact",
+            "add_contacts",
+            "prepare_change",
+            "confirm_change",
+        }
 
 
 @pytest.mark.parametrize("query", ["ada FICTUM", "imaginary wid", "ADA.FICTUM@example"])

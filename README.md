@@ -9,8 +9,10 @@ A small [MCP](https://modelcontextprotocol.io) server that turns a Google Sheet 
 | `search_contacts(query)` | Case-insensitive search over name, company and email. Returns at most 20 contacts. |
 | `add_contact(name, email, company, note)` | Validates the input and rejects duplicate email addresses. `company` and `note` are optional. |
 | `add_contacts(contacts)` | Bulk import of 1 to 100 contacts with the same rules as `add_contact`. See [Bulk import](#bulk-import). |
+| `prepare_change(email, action, new_name, new_email, new_company, new_note)` | Previews an update or delete of one contact. Changes nothing. |
+| `confirm_change(confirmation_id)` | Applies a prepared change. See [Update and delete](#update-and-delete). |
 
-There are deliberately no update or delete tools.
+There is deliberately no bulk update or delete.
 
 A public web form at `/contact` adds contacts through the same logic, without a token (see [Contact form](#contact-form)).
 
@@ -30,6 +32,19 @@ The result has the counts and, for each skipped row, its number (starting at 1) 
 
 A list that is empty or longer than 100 is rejected as a whole. With Telegram enabled, each processed call sends one summary with the counts and the sheet link, without contact data. If the sheet cannot be read or written, the call fails and nothing is sent. If the write times out, check the sheet before retrying; rows that arrived are reported as duplicates.
 
+## Update and delete
+
+Changes take two steps and affect exactly one contact, identified by email (ignoring case).
+
+1. `prepare_change` with `action` `"update"` or `"delete"` returns a preview (old and new values) and a `confirmation_id`. For an update, pass only the `new_` values to change; `""` clears company or note. The input rules are those of `add_contact`, and a new email must not belong to another contact.
+2. `confirm_change` applies it. The id works once and expires after 10 minutes. The change is refused if the row was edited, removed or duplicated since the preview.
+
+Before the sheet is changed, the old values, the new values, the action and a UTC timestamp go to a `History` tab (created if missing, written with `RAW`). To restore, copy the `old_` values back by hand. A History row without a matching change means the second write failed. With Telegram enabled, each confirmed change sends one message with name, company and the sheet link.
+
+**The server cannot check that a human approved.** Both tools are marked destructive and their descriptions tell the AI to show the preview and wait for an explicit yes, but an AI client, or text injected through contact data, could call both in a row. Keep your client's permission prompt on for `confirm_change`; History is the safety net.
+
+Other limits: pending changes are kept in memory, so a restart discards them. An edit made by hand in the sheet in the instant between the last check and the write can be overwritten. A delete removes the whole sheet row, including extra columns you added, which History does not keep. History and `Messages` keep personal data after a delete; remove it there by hand if required.
+
 ## Architecture
 
 ```
@@ -37,7 +52,7 @@ MCP client ──HTTPS, Bearer token──▶ /mcp  (FastMCP, Streamable HTTP)
                                       │
                                       ▼
                                  Google Sheets API (service account) ──▶ one sheet
-                                      │                                  (contacts, Messages)
+                                      │                                  (contacts, Messages, History)
                                       │
                                       └──▶ Telegram Bot API (optional)
 
@@ -51,6 +66,7 @@ Health checker ──▶ /health  (no auth, empty 200 response)
 | `server.py` | Entry point |
 | `crm/server.py` | MCP tools, health route |
 | `crm/contacts.py` | Contact rules shared by the tools and the form |
+| `crm/changes.py` | Two-step update and delete |
 | `crm/web.py` | Public contact form |
 | `crm/limits.py` | In-memory rate limiting |
 | `crm/auth.py` | Bearer token verifier |
@@ -144,7 +160,7 @@ Without `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` the server runs as before.
 
 A Telegram error or timeout never fails `add_contact`; only the error type is logged. The request can delay the reply by a few seconds. The Bot API URL contains the token, so the request uses the standard library's `urllib`, which does not log URLs.
 
-Messages for `add_contact` contain name and company. `add_contacts` sends one summary with counts and the sheet link. Messages for form submissions add a link to the sheet, built from `GOOGLE_SHEET_ID`; for a known contact there is only a fixed text and the link. The message text is never sent. Name and company are formatted as `code` ([message entities](https://core.telegram.org/bots/api#messageentity)). Use fictional data only.
+Messages for `add_contact` contain name and company. `add_contacts` sends one summary with counts and the sheet link. A confirmed update or delete sends name, company and the link. Messages for form submissions add a link to the sheet, built from `GOOGLE_SHEET_ID`; for a known contact there is only a fixed text and the link. The message text is never sent. Name and company are formatted as `code` ([message entities](https://core.telegram.org/bots/api#messageentity)). Use fictional data only.
 
 ## Render deployment
 

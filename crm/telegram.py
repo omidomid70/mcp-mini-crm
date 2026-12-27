@@ -38,7 +38,7 @@ def _utf16_length(text: str) -> int:
     return sum(2 if ord(char) > 0xFFFF else 1 for char in text)
 
 
-def _new_contact_message(name: str, company: str) -> tuple[str, list[dict]]:
+def _contact_message(label: str, name: str, company: str) -> tuple[str, list[dict]]:
     """Build the text and mark name and company as "code".
 
     Telegram does not turn text inside a code entity into links, mentions or
@@ -46,9 +46,9 @@ def _new_contact_message(name: str, company: str) -> tuple[str, list[dict]]:
     """
     text = ""
     entities = []
-    for label, value in (("New contact: ", name), ("\nCompany: ", company)):
+    for prefix, value in ((f"{label}: ", name), ("\nCompany: ", company)):
         if value:
-            text += label
+            text += prefix
             entities.append(
                 {"type": "code", "offset": _utf16_length(text), "length": _utf16_length(value)}
             )
@@ -77,12 +77,18 @@ class TelegramNotifier:
 
     def contact_added(self, name: str, company: str) -> None:
         """Send name and company. Never raises."""
-        self._send(*_new_contact_message(name, company))
+        self._send(*_contact_message("New contact", name, company))
 
     def form_submitted(self, name: str, company: str) -> None:
         """Like contact_added, plus a link to the sheet. Never raises."""
-        text, entities = _new_contact_message(name, company)
+        text, entities = _contact_message("New contact", name, company)
         # The link goes after the entities, so their offsets stay valid.
+        self._send(self._with_link(text), entities)
+
+    def contact_changed(self, action: str, name: str, company: str) -> None:
+        """Report a confirmed "update" or "delete" with the sheet link. Never raises."""
+        label = {"update": "Contact updated", "delete": "Contact deleted"}[action]
+        text, entities = _contact_message(label, name, company)
         self._send(self._with_link(text), entities)
 
     def known_contact_resubmitted(self) -> None:

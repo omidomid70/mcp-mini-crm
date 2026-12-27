@@ -75,13 +75,21 @@ class Contacts(Protocol):
 
     def append_message(self, message: dict[str, str]) -> None: ...
 
+    def numbered_rows(self) -> list[tuple[int, dict[str, str]]]: ...
+
+    def update(self, number: int, contact: dict[str, str]) -> None: ...
+
+    def delete(self, number: int) -> None: ...
+
+    def append_history(self, entry: dict[str, str]) -> None: ...
+
 
 class SheetUnavailable(Exception):
     """The sheet could not be read or written."""
 
 
 @contextmanager
-def _sheet_errors() -> Iterator[None]:
+def sheet_errors() -> Iterator[None]:
     """Turn Sheets failures into a generic error.
 
     Exception messages can contain contact data or request details, so only the
@@ -101,11 +109,11 @@ class ContactBook:
         self._sheet = sheet
         # One request at a time talks to the sheet. This also makes the duplicate
         # check and the append atomic within this single instance.
-        self._lock = threading.Lock()
+        self.lock = threading.Lock()
 
     def search(self, query: str) -> list[dict[str, str]]:
         needle = query.casefold()
-        with self._lock, _sheet_errors():
+        with self.lock, sheet_errors():
             rows = self._sheet.rows()
         matches = [
             row for row in rows if any(needle in row[field].casefold() for field in SEARCH_FIELDS)
@@ -114,7 +122,7 @@ class ContactBook:
 
     def add(self, name: str, email: str, company: str, note: str) -> bool:
         """Add a contact. Return False, changing nothing, if the email exists."""
-        with self._lock, _sheet_errors():
+        with self.lock, sheet_errors():
             return self._add(name, email, company, note)
 
     def add_many(self, items: list[object]) -> ImportResult:
@@ -129,7 +137,7 @@ class ContactBook:
         invalid = len(skipped)
 
         new = []
-        with self._lock, _sheet_errors():
+        with self.lock, sheet_errors():
             existing = {row["email"].strip().casefold() for row in self._sheet.rows()}
             first_seen: dict[str, int] = {}
             for number, contact in valid:
@@ -154,7 +162,7 @@ class ContactBook:
 
     def submit(self, name: str, email: str, company: str, message: str, note: str) -> bool:
         """Save a form message, then add the contact. Return False if it is already known."""
-        with self._lock, _sheet_errors():
+        with self.lock, sheet_errors():
             # Message first: if the second write fails, the message is not lost.
             self._sheet.append_message(
                 {

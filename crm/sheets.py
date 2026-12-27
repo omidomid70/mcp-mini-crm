@@ -14,6 +14,12 @@ SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 COLUMNS = ["name", "email", "company", "note"]
 MESSAGES_TITLE = "Messages"
 MESSAGE_COLUMNS = ["timestamp_utc", "name", "email", "company", "message"]
+HISTORY_TITLE = "History"
+HISTORY_COLUMNS = (
+    ["timestamp_utc", "action"]
+    + [f"old_{column}" for column in COLUMNS]
+    + [f"new_{column}" for column in COLUMNS]
+)
 TIMEOUT_SECONDS = 15
 # RAW: values are stored as typed, never evaluated as formulas.
 # INSERT_ROWS: appending never writes over existing cells.
@@ -34,7 +40,10 @@ def load_service_account_info(encoded: str) -> dict:
 
 
 class ContactSheet:
-    """Contacts in the first worksheet and form messages in "Messages", both with a header row."""
+    """Contacts in the first worksheet, plus the "Messages" and "History" tabs.
+
+    Every worksheet has a header row.
+    """
 
     def __init__(self, service_account_info: dict, sheet_id: str) -> None:
         self._info = service_account_info
@@ -59,33 +68,50 @@ class ContactSheet:
     def _worksheet(self) -> gspread.Worksheet:
         return self._spreadsheet.sheet1
 
-    def _messages_worksheet(self) -> gspread.Worksheet:
-        """Return the Messages tab, creating it and its header row if missing.
+    def _tab(self, title: str, columns: list[str]) -> gspread.Worksheet:
+        """Return a tab other than the contacts, creating it and its header row if missing.
 
         Not cached, so deleting the tab while the server runs does no harm.
         """
         try:
-            worksheet = self._spreadsheet.worksheet(MESSAGES_TITLE)
+            worksheet = self._spreadsheet.worksheet(title)
         except gspread.WorksheetNotFound:
             # Without an index the new tab goes last, so contacts stay first.
-            worksheet = self._spreadsheet.add_worksheet(
-                MESSAGES_TITLE, rows=100, cols=len(MESSAGE_COLUMNS)
-            )
-        # The first tab holds the contacts: never mix messages into it.
+            worksheet = self._spreadsheet.add_worksheet(title, rows=100, cols=len(columns))
+        # The first tab holds the contacts: never mix anything else into it.
         if worksheet.index == 0:
-            raise RuntimeError("The Messages tab must not be the first tab.")
+            raise RuntimeError(f"The {title} tab must not be the first tab.")
         if not any(worksheet.row_values(1)):
-            worksheet.update([MESSAGE_COLUMNS], "A1", value_input_option="RAW")
+            worksheet.update([columns], "A1", value_input_option="RAW")
         return worksheet
 
     def rows(self) -> list[dict[str, str]]:
         """Return all contacts, without the header row."""
+        return [contact for _, contact in self.numbered_rows()]
+
+    def numbered_rows(self) -> list[tuple[int, dict[str, str]]]:
+        """Return all contacts with their row number in the worksheet."""
         values = self._worksheet.get_all_values()
         return [
-            dict(zip(COLUMNS, row + [""] * len(COLUMNS)))
-            for row in values[1:]
+            (number, dict(zip(COLUMNS, row + [""] * len(COLUMNS))))
+            for number, row in enumerate(values[1:], 2)
             if any(row)
         ]
+
+    def update(self, number: int, contact: dict[str, str]) -> None:
+        self._worksheet.update(
+            [[contact[column] for column in COLUMNS]],
+            f"A{number}:D{number}",
+            value_input_option="RAW",
+        )
+
+    def delete(self, number: int) -> None:
+        self._worksheet.delete_rows(number)
+
+    def append_history(self, entry: dict[str, str]) -> None:
+        self._append(
+            self._tab(HISTORY_TITLE, HISTORY_COLUMNS), [entry[column] for column in HISTORY_COLUMNS]
+        )
 
     def append(self, contact: dict[str, str]) -> None:
         self._append(self._worksheet, [contact[column] for column in COLUMNS])
@@ -97,7 +123,10 @@ class ContactSheet:
         )
 
     def append_message(self, message: dict[str, str]) -> None:
-        self._append(self._messages_worksheet(), [message[column] for column in MESSAGE_COLUMNS])
+        self._append(
+            self._tab(MESSAGES_TITLE, MESSAGE_COLUMNS),
+            [message[column] for column in MESSAGE_COLUMNS],
+        )
 
     @staticmethod
     def _append(worksheet: gspread.Worksheet, row: list[str]) -> None:
