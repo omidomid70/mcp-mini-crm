@@ -222,13 +222,23 @@ async def test_mcp_accepts_correct_token(sheet):
     assert len(result.data) == 2
 
 
-async def test_health_needs_no_token_and_returns_no_data(sheet):
+@pytest.mark.parametrize(
+    "value, expected",
+    [("0123456789abcdef" * 2, "0123456"), ("", "unknown"), (None, "unknown")],
+)
+async def test_health_needs_no_token_and_returns_only_the_commit(
+    sheet, monkeypatch, value, expected
+):
+    if value is None:
+        monkeypatch.delenv("RENDER_GIT_COMMIT", raising=False)
+    else:
+        monkeypatch.setenv("RENDER_GIT_COMMIT", value)
     app = create_app(sheet, TOKEN)
     transport = httpx2.ASGITransport(app=app)
     async with httpx2.AsyncClient(transport=transport, base_url="http://127.0.0.1") as http:
         response = await http.get("/health")
     assert response.status_code == 200
-    assert response.content == b""
+    assert response.json() == {"commit": expected}
 
 
 BOT_TOKEN = "123456:fake-bot-token"

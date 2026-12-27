@@ -58,7 +58,7 @@ MCP client ──HTTPS, Bearer token──▶ /mcp  (FastMCP, Streamable HTTP)
 
 Web visitor ──▶ /contact (no auth, rate limited) ──▶ same add-contact logic
 
-Health checker ──▶ /health  (no auth, empty 200 response)
+Health checker ──▶ /health  (no auth, returns only the deployed commit)
 ```
 
 | File | Purpose |
@@ -72,6 +72,7 @@ Health checker ──▶ /health  (no auth, empty 200 response)
 | `crm/auth.py` | Bearer token verifier |
 | `crm/sheets.py` | Google Sheets access |
 | `crm/telegram.py` | Optional Telegram notifications |
+| `scripts/deploy.py` | Triggers a Render deploy and waits until it is live |
 | `get_chat_id.py` | Writes your Telegram chat ID to `.env` |
 | `seed.py` | Fills the sheet with 15 fictional contacts |
 
@@ -168,7 +169,24 @@ Messages for `add_contact` contain name and company. `add_contacts` sends one su
 2. In the [Render dashboard](https://dashboard.render.com), choose **New → Blueprint** and connect the repository. Render reads `render.yaml`.
 3. Enter the values for `MCP_AUTH_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_B64` and `GOOGLE_SHEET_ID` when asked (they are marked `sync: false`). For notifications, also set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. On an existing Blueprint, add them under the service's **Environment** tab, since Render only asks for `sync: false` values when the Blueprint is first created.
 4. Click **Deploy Blueprint**.
-5. Check that `https://<your-service>.onrender.com/health` answers with status 200.
+5. Check that `https://<your-service>.onrender.com/health` answers with status 200 and `{"commit": "<short hash>"}`.
+
+## Deploying a change
+
+After every code change:
+
+1. Run the tests.
+2. Scan what will be pushed for secrets and log files.
+3. Commit and push to `main`.
+4. Run the deploy script:
+
+   ```powershell
+   .venv\Scripts\python scripts\deploy.py
+   ```
+
+5. Report the result. If tools were added or removed, or their parameters or descriptions changed, click **Refresh tools list** on the connector in the Claude app.
+
+The script checks that local `HEAD` equals `origin/main`, calls the [deploy hook](https://render.com/docs/deploy-hooks) and polls `/health` until it reports that commit. It exits with a non-zero code on failure or after 10 minutes. It needs `RENDER_DEPLOY_HOOK_URL` in `.env`; the URL is a secret and is never printed. If Render's auto-deploy is also on, a push deploys without the script too.
 
 ## Connecting an MCP client
 

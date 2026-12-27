@@ -1,5 +1,6 @@
 """The MCP server: five tools, a health check and the public contact form."""
 
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Annotated, Any, Literal
@@ -8,7 +9,7 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from pydantic import Field, StringConstraints
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import JSONResponse
 
 from crm.auth import SharedTokenVerifier
 from crm.changes import ChangeBook, ChangeRefused
@@ -132,8 +133,10 @@ def create_server(
         return "Contact updated." if change.new else "Contact deleted."
 
     @mcp.custom_route("/health", methods=["GET"])
-    async def health(request: Request) -> Response:
-        return Response(status_code=200)
+    async def health(request: Request) -> JSONResponse:
+        # Set by Render. The short hash of public code, and nothing else.
+        commit = os.environ.get("RENDER_GIT_COMMIT", "")[:7]
+        return JSONResponse({"commit": commit or "unknown"})
 
     add_contact_form(mcp, book, notifier, web)
     return mcp
